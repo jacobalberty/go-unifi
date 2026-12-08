@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/jacobalberty/go-unifi/inform/firmware"
 )
 
 // kv is one key=value pair of a document.
@@ -31,9 +33,22 @@ type Tunable struct {
 	Check func(string) error
 }
 
-// Profile is everything the renderer knows about one model.
+// Profile is everything the renderer knows about one model running one range
+// of firmware.
 type Profile struct {
 	Model Model
+	// Firmware is the range of firmware the profile is for. Lookup only
+	// returns it for a device whose firmware is in the range.
+	Firmware firmware.Range
+	// Family names the document shape whose rendering rules the profile
+	// uses. Profiles of a family share them.
+	Family string
+	// Status says how much is known: StatusCaptureDerived until a document
+	// rendered from the profile has been compared with a device.
+	Status Status
+	// Captured is the firmware build of the device the profile was captured
+	// from, e.g. 6.8.2.15592.
+	Captured string
 	// Base is the model-class part of the document.
 	base []kv
 	// Tunables are the settings an operator can change, in document order.
@@ -92,10 +107,10 @@ func (p *Profile) CheckTunables(set map[string]string) error {
 	for _, k := range keys {
 		t, ok := p.Tunable(k)
 		if !ok {
-			return fmt.Errorf("profile %s: %q is not a tunable setting", p.Model.Code, k)
+			return fmt.Errorf("profile %s %s: %q is not a tunable setting", p.Model.Code, p.Firmware, k)
 		}
 		if err := t.Check(set[k]); err != nil {
-			return fmt.Errorf("profile %s: %s: %w", p.Model.Code, k, err)
+			return fmt.Errorf("profile %s %s: %s: %w", p.Model.Code, p.Firmware, k, err)
 		}
 	}
 	return nil

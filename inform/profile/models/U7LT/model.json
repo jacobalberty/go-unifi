@@ -3,12 +3,6 @@
   "display": "UAP-AC-Lite",
   "kind": "access_point",
   "ports": 0,
-  "family": "madwifi-dual",
-  "status": "capture-derived",
-  "provenance": {
-    "firmware": "6.8.2.15592",
-    "note": "one capture of one controller provisioning one device; no hardware verification"
-  },
   "radios": [
     {
       "index": 1,

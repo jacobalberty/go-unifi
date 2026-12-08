@@ -2,8 +2,11 @@ package inform
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/jacobalberty/go-unifi/inform/firmware"
 )
 
 func TestMarshalResponse(t *testing.T) {
@@ -82,5 +85,19 @@ func TestParseInformCapture(t *testing.T) {
 		in.Version != "3.9.27.8537" || in.ConfigVersion != "a14317aa23e349e6" || in.Default ||
 		in.InformURL != "http://unifi:8080/inform" || in.IP != "192.168.7.239" {
 		t.Fatalf("inform = %+v", in)
+	}
+}
+
+func TestInformFirmware(t *testing.T) {
+	in, err := ParseInform([]byte(`{"model":"U7LT","version":"6.8.2.15592"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := in.Firmware()
+	if err != nil || v.String() != "6.8.2.15592" {
+		t.Fatalf("Firmware() = %s, %v", v, err)
+	}
+	if _, err := (&Inform{}).Firmware(); !errors.Is(err, firmware.ErrInvalid) {
+		t.Fatalf("no version: %v", err)
 	}
 }

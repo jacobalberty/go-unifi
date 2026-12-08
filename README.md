@@ -48,7 +48,7 @@ holds the supported-device table (also the source of `Inform.Classify`) and a
 renderer that builds the *complete* document:
 
 ```go
-p, err := profile.Lookup(in.Model, in.Version) // only for a model and firmware with a profile
+p, err := in.Profile() // the device's model and firmware; an error if none fits
 doc, err := profile.Render(p, profile.Inputs{Tunables: …, Site: …, Networks: …})
 sp.SystemConfig = doc.String()
 ```
@@ -57,8 +57,10 @@ sp.SystemConfig = doc.String()
 never a partial document. A profile is for one model *and one range of
 firmware*: `Lookup` returns an error wrapping `profile.ErrUnsupportedFirmware`
 for a device whose firmware no profile covers, and that device gets no
-`system_cfg`. Only the UAP-AC-Lite (`U7LT`) on firmware 6.8.2 has a profile.
-Every fact comes from one capture of one site and one firmware (6.8.2.15592);
+`system_cfg`. Which profile fits is go-unifi's decision: pass the inform
+(`Inform.Profile`), or, for a stored device, the model and version it last
+reported to `Lookup`, without interpreting them. Only the UAP-AC-Lite (`U7LT`)
+on firmware 6.8.2 has a profile. Every fact comes from one capture of one site and one firmware (6.8.2.15592);
 the package documentation and each profile's `firmware.json` say what is not
 verified. A model is a directory under `inform/profile/models/` with a directory
 per firmware range in it; see [docs/adding-a-model.md](docs/adding-a-model.md)

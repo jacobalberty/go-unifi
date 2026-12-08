@@ -26,9 +26,9 @@ type Key struct {
 }
 
 // Handler serves POST /inform. It parses each packet, decrypts it with the
-// first of the device's candidate keys that works, passes the message to
-// Serve, and seals the reply with that key and the flags the device used,
-// minus compression: replies go out uncompressed.
+// first of the device's candidate keys that works, picks the Dialect of the
+// device's model and firmware, passes the message to Serve, and encodes and
+// seals the reply as that dialect says, with the key the device used.
 //
 // Trying several keys lets a controller change a device's key safely: while
 // a new key is on its way (in a SetParam reply the device may not have
@@ -53,7 +53,27 @@ type Handler struct {
 	OnError func(ctx context.Context, mac net.HardwareAddr, status int, err error)
 	// Now replaces time.Now for the server time in replies.
 	Now func() time.Time
+	// Dialects replaces DialectRules() as the rules that pick the dialect
+	// of a device's replies (see SelectDialect).
+	Dialects []DialectRule
 }
+
+// dialectKey is the context key of the dialect Serve's reply is sent in.
+type dialectKey struct{}
+
+// DialectFrom returns the dialect Handler will encode the reply in, from the
+// context it passes to Serve, so that Serve can record which one a device was
+// answered in. It is Baseline for any other context.
+func DialectFrom(ctx context.Context) Dialect {
+	if d, ok := ctx.Value(dialectKey{}).(Dialect); ok {
+		return d
+	}
+	return Baseline
+}
+
+// encryption are the flags a reply must keep from the request: it is sealed
+// with the key the device used, in the mode it used.
+const encryption = FlagEncrypted | FlagGCM
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -91,7 +111,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.fail(ctx, w, p.MAC, http.StatusBadRequest, err)
 		return
 	}
-	resp, err := h.Serve(ctx, p, in, used)
+	rules := h.Dialects
+	if rules == nil {
+		rules = dialectRules
+	}
+	dialect := SelectDialect(rules, in)
+	resp, err := h.Serve(context.WithValue(ctx, dialectKey{}, dialect), p, in, used)
 	if err != nil {
 		h.fail(ctx, w, p.MAC, statusOf(err), err)
 		return
@@ -100,14 +125,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Now != nil {
 		now = h.Now
 	}
-	reply, err := MarshalResponse(resp, now())
+	reply, err := dialect.MarshalResponse(resp, now())
 	if err != nil {
-		h.fail(ctx, w, p.MAC, http.StatusInternalServerError, err)
+		h.fail(ctx, w, p.MAC, http.StatusInternalServerError, fmt.Errorf("inform: dialect %s: %w", dialect.Name(), err))
 		return
 	}
-	// Replies are not compressed, whatever the device used: a UAP-AC-Lite
-	// (firmware 6.8.2) that sent zlib parsed a zlib reply as JSON and dropped it.
-	out, err := Seal(p.MAC, p.Flags&^(FlagZlib|FlagSnappy), used.Bytes, reply)
+	flags := dialect.ReplyFlags(p.Flags)
+	if flags&encryption != p.Flags&encryption {
+		h.fail(ctx, w, p.MAC, http.StatusInternalServerError,
+			fmt.Errorf("inform: dialect %s answers flags %s with %s: a reply must keep the request's encryption", dialect.Name(), p.Flags, flags))
+		return
+	}
+	out, err := Seal(p.MAC, flags, used.Bytes, reply)
 	if err == nil {
 		reply, err = out.MarshalBinary()
 	}

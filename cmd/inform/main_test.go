@@ -16,7 +16,7 @@ func TestRun(t *testing.T) {
 	if !json.Valid(bytes.TrimSpace(out.Bytes())) || !strings.Contains(out.String(), `"model": "U7PG2"`) {
 		t.Fatalf("output %.200s", out.String())
 	}
-	if !strings.Contains(errOut.String(), "flags=encrypted|snappy") {
+	if !strings.Contains(errOut.String(), "flags=encrypted|snappy") || !strings.Contains(errOut.String(), "model=U7PG2") || !strings.Contains(errOut.String(), "dialect=baseline") {
 		t.Fatalf("header %q", errOut.String())
 	}
 	if err := run([]string{"../../inform/testdata/aes_snappy.dat"}, nil, &out, &errOut); err == nil {

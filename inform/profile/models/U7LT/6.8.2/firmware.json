@@ -1,0 +1,12 @@
+{
+  "firmware": {
+    "from": "6.8.2",
+    "before": "6.8.3"
+  },
+  "family": "madwifi-dual",
+  "status": "capture-derived",
+  "provenance": {
+    "firmware": "6.8.2.15592",
+    "note": "one capture of one controller provisioning one device; no hardware verification. The range is the captured release only: other builds of 6.8.2 are assumed to take the same document, other releases are not."
+  }
+}

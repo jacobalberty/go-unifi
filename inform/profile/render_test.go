@@ -1,6 +1,7 @@
 package profile_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -49,9 +50,9 @@ func eap(id string) profile.Network {
 
 func u7lt(t *testing.T) *profile.Profile {
 	t.Helper()
-	p, ok := profile.Lookup("u7lt")
-	if !ok {
-		t.Fatal("U7LT has no profile")
+	p, err := profile.Lookup("u7lt", "6.8.2.15592")
+	if err != nil {
+		t.Fatal(err)
 	}
 	return p
 }
@@ -77,9 +78,8 @@ func render(t *testing.T, in profile.Inputs) profile.Document {
 // Every rendered key has a class in the capture's classification, for the
 // document with no networks and for documents with several kinds of network.
 func TestEveryKeyIsClassified(t *testing.T) {
-	for _, m := range profile.Models() {
-		p, _ := profile.Lookup(m.Code)
-		t.Run(m.Code, func(t *testing.T) { everyKeyIsClassified(t, p) })
+	for name, p := range profiles() {
+		t.Run(name, func(t *testing.T) { everyKeyIsClassified(t, p) })
 	}
 }
 
@@ -102,9 +102,8 @@ func everyKeyIsClassified(t *testing.T, p *profile.Profile) {
 // A render with no network is the base, the tunables and the site keys, and
 // nothing else, and it covers every model, tunable and site pattern.
 func TestZeroNetworkKeySet(t *testing.T) {
-	for _, m := range profile.Models() {
-		p, _ := profile.Lookup(m.Code)
-		t.Run(m.Code, func(t *testing.T) { zeroNetworkKeySet(t, p) })
+	for name, p := range profiles() {
+		t.Run(name, func(t *testing.T) { zeroNetworkKeySet(t, p) })
 	}
 }
 
@@ -155,7 +154,7 @@ func zeroNetworkKeySet(t *testing.T, p *profile.Profile) {
 	}
 	// Every model, tunable and site rule of the classification is exercised,
 	// except the optional blocked-channel list.
-	for _, rule := range classRules(t, p.Model.Code) {
+	for _, rule := range classRules(t, p) {
 		if rule.class == profile.ClassNetwork || rule.pattern == "radio.N.blklst" {
 			continue
 		}
@@ -172,9 +171,8 @@ func section(k string) string { return k[:strings.Index(k, ".")] }
 // aaa 56, netconf 12, radio 6 and bridge 2, and no other key is added or
 // changes.
 func TestAddingANetworkAddsTheObservedKeys(t *testing.T) {
-	for _, m := range profile.Models() {
-		p, _ := profile.Lookup(m.Code)
-		t.Run(m.Code, func(t *testing.T) {
+	for name, p := range profiles() {
+		t.Run(name, func(t *testing.T) {
 			before := renderFor(t, p, profile.Inputs{Site: site(), Networks: []profile.Network{psk("a", "one", 0)}})
 			after := renderFor(t, p, profile.Inputs{Site: site(), Networks: []profile.Network{psk("a", "one", 0), psk("b", "two", 0)}})
 
@@ -189,7 +187,7 @@ func TestAddingANetworkAddsTheObservedKeys(t *testing.T) {
 					added[section(k)]++
 				}
 			}
-			want := deltas(t, m.Code)
+			want := deltas(t, p)
 			for s, n := range want {
 				if added[s] != n {
 					t.Errorf("%s: %d keys added, want %d", s, added[s], n)
@@ -320,16 +318,49 @@ func TestModels(t *testing.T) {
 		t.Fatal("no models")
 	}
 	for _, m := range ms {
-		if _, ok := profile.Lookup(m.Code); !ok || m.Kind != profile.KindAccessPoint || len(m.Radios) == 0 || m.Status == "" {
+		ps := profile.Profiles(m.Code)
+		if len(ps) == 0 || m.Kind != profile.KindAccessPoint || len(m.Radios) == 0 {
 			t.Errorf("model %+v is incomplete", m)
+		}
+		for _, p := range ps {
+			if p.Status == "" || p.Family == "" || p.Firmware.From.IsZero() || p.Firmware.Before.IsZero() {
+				t.Errorf("profile %s %s is incomplete", m.Code, p.Firmware)
+			}
+			// Each profile is found for the firmware it was captured from.
+			if got, err := profile.Lookup(m.Code, p.Captured); err != nil || got != p {
+				t.Errorf("Lookup(%s, %s) = %v, %v", m.Code, p.Captured, got, err)
+			}
 		}
 		// The table is the source of Classify.
 		if k, n := profile.Classify(m.Code, "", 0); k != m.Kind || n != m.Ports {
 			t.Errorf("Classify(%s) = %v, %d; the table says %v, %d", m.Code, k, n, m.Kind, m.Ports)
 		}
 	}
-	if _, ok := profile.Lookup("U7PG2"); ok {
+	if ps := profile.Profiles("U7PG2"); ps != nil {
 		t.Error("U7PG2 has a profile")
+	}
+}
+
+// A profile is only for the firmware it covers: a device on any other gets
+// no profile, and is told which firmware has one.
+func TestLookupByFirmware(t *testing.T) {
+	for _, v := range []string{"6.8.2.15592", "6.8.2", "6.8.2.99999"} {
+		if p, err := profile.Lookup("U7LT", v); err != nil || p.Firmware.String() != "[6.8.2, 6.8.3)" {
+			t.Errorf("Lookup(U7LT, %s) = %v, %v", v, p, err)
+		}
+	}
+	for _, v := range []string{"6.8.1.15000", "6.8.3.1", "6.6.77.15402", "4.3.28.11361", "", "garbage"} {
+		p, err := profile.Lookup("U7LT", v)
+		if p != nil || !errors.Is(err, profile.ErrUnsupportedFirmware) || !errors.Is(err, profile.ErrNoProfile) {
+			t.Errorf("Lookup(U7LT, %q) = %v, %v; want ErrUnsupportedFirmware", v, p, err)
+		}
+	}
+	if _, err := profile.Lookup("U7LT", "6.6.77"); err == nil || !strings.Contains(err.Error(), "[6.8.2, 6.8.3)") {
+		t.Errorf("the error does not say which firmware has a profile: %v", err)
+	}
+	p, err := profile.Lookup("U7PG2", "6.8.2")
+	if p != nil || !errors.Is(err, profile.ErrNoProfile) || errors.Is(err, profile.ErrUnsupportedFirmware) {
+		t.Errorf("Lookup(U7PG2) = %v, %v; want ErrNoProfile only", p, err)
 	}
 }
 

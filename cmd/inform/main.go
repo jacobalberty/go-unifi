@@ -1,9 +1,11 @@
 // Command inform decodes UniFi inform packets and prints their JSON.
 //
-//	inform [-key HEX] FILE...
+//	inform [-key HEX] [-header] FILE...
 //
 // FILE is a raw packet as POSTed to /inform ("-" reads standard input).
-// The key defaults to the one unadopted devices use.
+// The key defaults to the one unadopted devices use. -header also prints the
+// packet header and, for an inform, the device's model, firmware and the
+// dialect its replies would be sent in.
 package main
 
 import (
@@ -61,6 +63,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		msg, err := p.Decode(key)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
+		}
+		if *header {
+			// Replies carry no model or firmware; only informs have a dialect.
+			if in, err := inform.ParseInform(msg); err == nil && in.Model != "" {
+				_, _ = fmt.Fprintf(stderr, "%s: model=%s firmware=%q dialect=%s\n",
+					name, in.Model, in.Version, inform.SelectDialect(inform.DialectRules(), in).Name())
+			}
 		}
 		if _, err := fmt.Fprintf(stdout, "%s\n", msg); err != nil {
 			return err

@@ -1,6 +1,12 @@
 package inform
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/jacobalberty/go-unifi/inform/firmware"
+	"github.com/jacobalberty/go-unifi/inform/profile"
+)
 
 func TestClassify(t *testing.T) {
 	for _, tc := range []struct {
@@ -31,5 +37,29 @@ func TestClassify(t *testing.T) {
 		if kind != tc.kind || ports != tc.ports {
 			t.Errorf("Classify(%q, %q) = %q, %d; want %q, %d", tc.model, tc.display, kind, ports, tc.kind, tc.ports)
 		}
+	}
+}
+
+func TestInformProfile(t *testing.T) {
+	in, err := ParseInform([]byte(`{"model":"U7LT","version":"6.8.2.15592"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := in.Profile()
+	if err != nil || p.Model.Code != "U7LT" || !p.Firmware.Contains(firmware.MustParse("6.8.2.15592")) {
+		t.Fatalf("Profile() = %v, %v", p, err)
+	}
+	for _, msg := range []string{
+		`{"model":"U7LT","version":"6.6.77.15402"}`,
+		`{"model":"U7LT"}`,
+	} {
+		in, _ := ParseInform([]byte(msg))
+		if _, err := in.Profile(); !errors.Is(err, profile.ErrUnsupportedFirmware) {
+			t.Errorf("%s: %v; want ErrUnsupportedFirmware", msg, err)
+		}
+	}
+	in, _ = ParseInform([]byte(`{"model":"U7PG2","version":"6.8.2.15592"}`))
+	if _, err := in.Profile(); !errors.Is(err, profile.ErrNoProfile) || errors.Is(err, profile.ErrUnsupportedFirmware) {
+		t.Errorf("U7PG2: %v; want ErrNoProfile only", err)
 	}
 }

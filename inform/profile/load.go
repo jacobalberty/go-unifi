@@ -13,72 +13,90 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/jacobalberty/go-unifi/inform/firmware"
 )
 
-// Each model is a directory under models/, named by its model code. Adding a
-// model is adding a directory: nothing in Go changes. See
+// Each model is a directory under models/, named by its model code, holding
+// the hardware (model.json) and one directory per range of firmware the model
+// has a profile for, named by the first version of the range (6.8.2). Adding a
+// model or a firmware is adding a directory: nothing in Go changes. See
 // docs/adding-a-model.md for the files and how to produce them.
 //
 //go:embed models
 var modelFS embed.FS
 
+// modelEntry is a row of the table: a model and its profiles, oldest
+// firmware first.
+type modelEntry struct {
+	model    Model
+	profiles []*Profile
+}
+
 // table is the supported-device table: the models that have a profile.
 var table = mustLoad(modelFS)
 
-func mustLoad(fsys fs.FS) []*Profile {
-	ps, err := load(fsys)
+func mustLoad(fsys fs.FS) []*modelEntry {
+	t, err := load(fsys)
 	if err != nil {
 		panic("profile: " + err.Error())
 	}
-	return ps
+	return t
 }
 
 // load reads every model directory of fsys.
-func load(fsys fs.FS) ([]*Profile, error) {
+func load(fsys fs.FS) ([]*modelEntry, error) {
 	dirs, err := fs.ReadDir(fsys, "models")
 	if err != nil {
 		return nil, err
 	}
-	var out []*Profile
+	var out []*modelEntry
 	seen := map[string]string{}
 	for _, d := range dirs {
 		if !d.IsDir() {
 			continue
 		}
-		p, err := loadModel(fsys, path.Join("models", d.Name()))
+		e, err := loadModel(fsys, path.Join("models", d.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("models/%s: %w", d.Name(), err)
 		}
-		if p.Model.Code != d.Name() {
-			return nil, fmt.Errorf("models/%s: model code is %q, the directory must be named after it", d.Name(), p.Model.Code)
+		if e.model.Code != d.Name() {
+			return nil, fmt.Errorf("models/%s: model code is %q, the directory must be named after it", d.Name(), e.model.Code)
 		}
-		if other, dup := seen[strings.ToUpper(p.Model.Code)]; dup {
+		if other, dup := seen[strings.ToUpper(e.model.Code)]; dup {
 			return nil, fmt.Errorf("models/%s: model code also used by %s", d.Name(), other)
 		}
-		seen[strings.ToUpper(p.Model.Code)] = d.Name()
-		out = append(out, p)
+		seen[strings.ToUpper(e.model.Code)] = d.Name()
+		out = append(out, e)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Model.Code < out[j].Model.Code })
+	sort.Slice(out, func(i, j int) bool { return out[i].model.Code < out[j].model.Code })
 	return out, nil
 }
 
 type modelFile struct {
-	Code       string `json:"code"`
-	Display    string `json:"display"`
-	Kind       Kind   `json:"kind"`
-	Ports      int    `json:"ports"`
+	Code    string `json:"code"`
+	Display string `json:"display"`
+	Kind    Kind   `json:"kind"`
+	Ports   int    `json:"ports"`
+	Radios  []struct {
+		Index      int    `json:"index"`
+		Phy        string `json:"phy"`
+		InformName string `json:"inform_name"`
+		Band       Band   `json:"band"`
+	} `json:"radios"`
+}
+
+type firmwareFile struct {
+	Firmware struct {
+		From   string `json:"from"`
+		Before string `json:"before"`
+	} `json:"firmware"`
 	Family     string `json:"family"`
 	Status     Status `json:"status"`
 	Provenance struct {
 		Firmware string `json:"firmware"`
 		Note     string `json:"note"`
 	} `json:"provenance"`
-	Radios []struct {
-		Index      int    `json:"index"`
-		Phy        string `json:"phy"`
-		InformName string `json:"inform_name"`
-		Band       Band   `json:"band"`
-	} `json:"radios"`
 }
 
 type checkFile struct {
@@ -115,19 +133,17 @@ func readJSON(fsys fs.FS, name string, v any) error {
 	return nil
 }
 
-func loadModel(fsys fs.FS, dir string) (*Profile, error) {
+func loadModel(fsys fs.FS, dir string) (*modelEntry, error) {
 	var mf modelFile
 	if err := readJSON(fsys, path.Join(dir, "model.json"), &mf); err != nil {
 		return nil, err
 	}
-	m := Model{Code: mf.Code, Display: mf.Display, Kind: mf.Kind, Ports: mf.Ports, Family: mf.Family, Status: mf.Status, Firmware: mf.Provenance.Firmware}
+	m := Model{Code: mf.Code, Display: mf.Display, Kind: mf.Kind, Ports: mf.Ports}
 	switch {
-	case m.Code == "" || m.Display == "" || m.Family == "":
-		return nil, fmt.Errorf("model.json needs code, display and family")
+	case m.Code == "" || m.Display == "":
+		return nil, fmt.Errorf("model.json needs code and display")
 	case m.Kind != KindAccessPoint:
 		return nil, fmt.Errorf("model.json: only access points have profiles, not %q", m.Kind)
-	case m.Status != StatusCaptureDerived && m.Status != StatusHardwareVerified:
-		return nil, fmt.Errorf("model.json: status %q is neither %q nor %q", m.Status, StatusCaptureDerived, StatusHardwareVerified)
 	case len(mf.Radios) == 0:
 		return nil, fmt.Errorf("model.json: no radios")
 	}
@@ -138,8 +154,68 @@ func loadModel(fsys fs.FS, dir string) (*Profile, error) {
 		m.Radios = append(m.Radios, Radio{Index: r.Index, Phy: r.Phy, InformName: r.InformName, Band: r.Band})
 	}
 
-	p := &Profile{Model: m, vap: map[Band]vapRadio{}}
-	var err error
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return nil, err
+	}
+	e := &modelEntry{model: m}
+	for _, d := range entries {
+		if !d.IsDir() {
+			continue
+		}
+		p, err := loadProfile(fsys, path.Join(dir, d.Name()), m)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", d.Name(), err)
+		}
+		if p.Firmware.From.String() != d.Name() {
+			return nil, fmt.Errorf("%s: the firmware range starts at %s, the directory must be named after it", d.Name(), p.Firmware.From)
+		}
+		for _, q := range e.profiles {
+			if p.Firmware.Overlaps(q.Firmware) {
+				return nil, fmt.Errorf("%s: firmware %s overlaps %s", d.Name(), p.Firmware, q.Firmware)
+			}
+		}
+		e.profiles = append(e.profiles, p)
+	}
+	if len(e.profiles) == 0 {
+		return nil, fmt.Errorf("no firmware directory: a model needs a profile for at least one firmware")
+	}
+	sort.Slice(e.profiles, func(i, j int) bool { return e.profiles[i].Firmware.From.Compare(e.profiles[j].Firmware.From) < 0 })
+	return e, nil
+}
+
+// loadProfile reads one firmware directory of model m.
+func loadProfile(fsys fs.FS, dir string, m Model) (*Profile, error) {
+	var ff firmwareFile
+	if err := readJSON(fsys, path.Join(dir, "firmware.json"), &ff); err != nil {
+		return nil, err
+	}
+	// A range is always bounded: a profile claims only firmware somebody has
+	// looked at, never "this and everything after".
+	from, err := firmware.Parse(ff.Firmware.From)
+	if err != nil {
+		return nil, fmt.Errorf("firmware.json: from: %w", err)
+	}
+	before, err := firmware.Parse(ff.Firmware.Before)
+	if err != nil {
+		return nil, fmt.Errorf("firmware.json: before: %w", err)
+	}
+	rng := firmware.Range{From: from, Before: before}
+	if err := rng.Validate(); err != nil {
+		return nil, fmt.Errorf("firmware.json: %w", err)
+	}
+	captured, err := firmware.Parse(ff.Provenance.Firmware)
+	if err != nil || !rng.Contains(captured) {
+		return nil, fmt.Errorf("firmware.json: provenance.firmware %q is not a version in %s", ff.Provenance.Firmware, rng)
+	}
+	switch {
+	case ff.Family == "":
+		return nil, fmt.Errorf("firmware.json needs a family")
+	case ff.Status != StatusCaptureDerived && ff.Status != StatusHardwareVerified:
+		return nil, fmt.Errorf("firmware.json: status %q is neither %q nor %q", ff.Status, StatusCaptureDerived, StatusHardwareVerified)
+	}
+
+	p := &Profile{Model: m, Firmware: rng, Family: ff.Family, Status: ff.Status, Captured: ff.Provenance.Firmware, vap: map[Band]vapRadio{}}
 	if p.base, err = readBase(fsys, path.Join(dir, "base.cfg")); err != nil {
 		return nil, err
 	}

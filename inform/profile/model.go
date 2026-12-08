@@ -1,7 +1,11 @@
 package profile
 
 import (
+	"errors"
+	"fmt"
 	"strings"
+
+	"github.com/jacobalberty/go-unifi/inform/firmware"
 )
 
 // Kind is the product line of a UniFi device.
@@ -31,21 +35,15 @@ type Radio struct {
 	Band       Band
 }
 
-// Model is a row of the supported-device table.
+// Model is a row of the supported-device table: the hardware, whatever
+// firmware it runs. What a device accepts depends on its firmware too, so each
+// model has one Profile per range of firmware that is known.
 type Model struct {
 	Code    string // model code in the inform: U7LT
 	Display string // UAP-AC-Lite
 	Kind    Kind
 	Ports   int // ports beyond the uplink
 	Radios  []Radio
-	// Family names the hardware family whose rendering rules the model
-	// uses. Models of a family share them.
-	Family string
-	// Status says how much is known: StatusCaptureDerived until a document
-	// rendered from the profile has been compared with a device.
-	Status Status
-	// Firmware is the firmware of the device the profile was captured from.
-	Firmware string
 }
 
 // Status is how well a profile is verified.
@@ -60,25 +58,67 @@ const (
 	StatusHardwareVerified Status = "hardware-verified"
 )
 
-// Models returns the models that have a Profile. The result is a copy.
+// Models returns the models that have at least one Profile. The result is a
+// copy.
 func Models() []Model {
 	out := make([]Model, 0, len(table))
-	for _, p := range table {
-		m := p.Model
+	for _, e := range table {
+		m := e.model
 		m.Radios = append([]Radio(nil), m.Radios...)
 		out = append(out, m)
 	}
 	return out
 }
 
-// Lookup returns the profile of a model code, which is matched without regard
-// to case. Models without a profile are not found: no system.cfg can be
-// rendered for them.
-func Lookup(code string) (*Profile, bool) {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	for _, p := range table {
-		if strings.EqualFold(p.Model.Code, code) {
-			return p, true
+// ErrNoProfile is wrapped by the errors of Lookup: no system.cfg can be
+// rendered for the device. ErrUnsupportedFirmware also wraps it.
+var ErrNoProfile = errors.New("profile: no profile")
+
+// ErrUnsupportedFirmware is wrapped by the error of Lookup for a model that
+// has profiles, none of them for the firmware the device runs.
+var ErrUnsupportedFirmware = fmt.Errorf("%w for this firmware", ErrNoProfile)
+
+// Lookup returns the profile of a device of model code (matched without
+// regard to case) running firmware version, as an inform reports them. A
+// model without a profile, or whose profiles are for other firmware, gets an
+// error wrapping ErrNoProfile (and for the latter ErrUnsupportedFirmware)
+// that says which firmware has one: no system.cfg can be rendered for it.
+func Lookup(code, version string) (*Profile, error) {
+	e, ok := lookupModel(code)
+	if !ok {
+		return nil, fmt.Errorf("%w: model %q has none", ErrNoProfile, code)
+	}
+	v, err := firmware.Parse(version)
+	if err != nil {
+		return nil, fmt.Errorf("%w: model %s: %w", ErrUnsupportedFirmware, e.model.Code, err)
+	}
+	for _, p := range e.profiles {
+		if p.Firmware.Contains(v) {
+			return p, nil
+		}
+	}
+	known := make([]string, len(e.profiles))
+	for i, p := range e.profiles {
+		known[i] = p.Firmware.String()
+	}
+	return nil, fmt.Errorf("%w: model %s has profiles for firmware %s, not %s", ErrUnsupportedFirmware, e.model.Code, strings.Join(known, ", "), v)
+}
+
+// Profiles returns every profile of model code, oldest firmware first, or
+// nil for a model without one.
+func Profiles(code string) []*Profile {
+	e, ok := lookupModel(code)
+	if !ok {
+		return nil
+	}
+	return append([]*Profile(nil), e.profiles...)
+}
+
+func lookupModel(code string) (*modelEntry, bool) {
+	code = strings.TrimSpace(code)
+	for _, e := range table {
+		if strings.EqualFold(e.model.Code, code) {
+			return e, true
 		}
 	}
 	return nil, false
@@ -112,11 +152,11 @@ var families = []family{
 // number in its model code (US8P150 is 8, USW-24-POE is 24, USMINI is 0).
 // Gateways report 0: their ports are not described by the model code.
 func Classify(model, display string, portTable int) (Kind, int) {
-	if p, ok := Lookup(model); ok {
-		if p.Model.Kind == KindSwitch && portTable > 0 {
-			return p.Model.Kind, portTable
+	if e, ok := lookupModel(model); ok {
+		if e.model.Kind == KindSwitch && portTable > 0 {
+			return e.model.Kind, portTable
 		}
-		return p.Model.Kind, p.Model.Ports
+		return e.model.Kind, e.model.Ports
 	}
 	model = strings.ToUpper(model)
 	for _, f := range families {

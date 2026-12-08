@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/jacobalberty/go-unifi/inform/firmware"
 )
 
 // Inform is a device's periodic report. Only commonly needed fields are
@@ -37,6 +39,13 @@ func ParseInform(msg []byte) (*Inform, error) {
 	}
 	in.Raw = bytes.Clone(msg)
 	return &in, nil
+}
+
+// Firmware parses the firmware version the device reported. A device that
+// reports none, or one that is not a version, gets an error wrapping
+// firmware.ErrInvalid.
+func (in *Inform) Firmware() (firmware.Version, error) {
+	return firmware.Parse(in.Version)
 }
 
 // Response is a controller reply: Noop, SetParam, Upgrade, Reboot, Cmd or

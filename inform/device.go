@@ -48,3 +48,17 @@ func portTableLen(raw json.RawMessage) int {
 	}
 	return len(v.PortTable)
 }
+
+// Profile returns the profile of the device that sent the inform: its model
+// running the firmware it reported. Which profile fits a device is this
+// package's business, so a controller passes the inform rather than picking
+// fields out of it. An error wraps profile.ErrNoProfile when there is none
+// (and profile.ErrUnsupportedFirmware when the model has profiles, but not for
+// this firmware): no system_cfg can be rendered for the device.
+//
+// A caller with no inform in hand, such as one describing a stored device's
+// settings, calls profile.Lookup with the model and version the device last
+// reported, as it reported them.
+func (in *Inform) Profile() (*profile.Profile, error) {
+	return profile.Lookup(in.Model, in.Version)
+}
